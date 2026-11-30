@@ -65,7 +65,7 @@ const slugify = (s) => (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").repla
 
 // Fields the leaderboard rows lack that do not change once AA has measured a
 // model, so carrying them over from the last snapshot is safe.
-const STATIC_FIELDS = ["params", "params_src", "active", "openness", "release", "gpqa", "aime25", "mmlu_pro", "coding", "agentic", "license", "cost"];
+const STATIC_FIELDS = ["params", "params_src", "active", "openness", "release", "gpqa", "aime25", "mmlu_pro", "coding", "agentic", "license", "cost", "page_checked"];
 
 // Nominal size from the model name: "Gemma 3 270M" -> 0.27, "Qwen3 30B A3B" ->
 // 30 total / 3 active, "Qwen3.8 2.4T A95B" -> 2400 / 95. Used only when AA
@@ -291,13 +291,27 @@ async function epochConverted(aaModels) {
   if (xs.length < MIN_FIT_N) throw new Error(`only ${xs.length} overlapping models for the fit`);
   const fit = fitLinear(xs, ys);
   const fitInfo = { n: fit.n, r2: +fit.r2.toFixed(3) };
+  // Epoch's organisation name -> AA's creator name, learnt from the models both
+  // score (e.g. "Z.ai (Zhipu AI)" -> "Z AI"), so one lab gets one colour.
+  const orgVotes = new Map();
+  for (const [k, e] of eci) {
+    const m = best.get(k), org = e.row[iOrg];
+    if (!m || !org || !m.creator) continue;
+    const v = orgVotes.get(org) || new Map();
+    v.set(m.creator, (v.get(m.creator) || 0) + 1);
+    orgVotes.set(org, v);
+  }
+  const creatorOf = (org) => {
+    const v = orgVotes.get(org);
+    return v ? [...v].sort((a, b) => b[1] - a[1])[0][0] : org || null;
+  };
 
   const out = [];
   for (const [k, e] of eci) {
     if (aaKeys.has(k)) continue;
     const f = e.row, ii = fit.a + fit.b * e.score;
     out.push({
-      slug: "epoch-" + k, name: f[iName], creator: f[iOrg] || null,
+      slug: "epoch-" + k, name: f[iName], creator: creatorOf(f[iOrg]),
       params: null, active: null, ii: Math.round(ii * 100) / 100, ii_est: true,
       ii_src: "epoch-eci", ii_fit: fitInfo,
       open: f[iGroup] === "Open weights", openness: null, reasoning: false,
@@ -472,6 +486,67 @@ async function fetchFlight(url) {
   return extractFlight(await res.text());
 }
 
+// Leaderboard rows carry no parameter counts or eval cost, but a model's own
+// /models/<family> page still embeds its full record (e.g. Inkling 2 Mini: 26B,
+// $406). Fetch those pages for the models still missing them: measured models
+// first, newest first, at most MAX_PAGES a run. Filled fields carry over via
+// STATIC_FIELDS, so each page is needed once; a page that had nothing is
+// retried after PAGE_RECHECK_DAYS (page_checked, also carried over).
+const MAX_PAGES = 60;
+const PAGE_RECHECK_DAYS = 14;
+async function enrichFromModelPages(need, dates) {
+  const today = new Date().toISOString().slice(0, 10);
+  const stale = (d) => !d || (Date.parse(today) - Date.parse(d)) / 864e5 >= PAGE_RECHECK_DAYS;
+  const byFam = new Map();
+  for (const [id, n] of need) {
+    if (!stale(n.m.page_checked)) continue;
+    if (!byFam.has(n.fam)) byFam.set(n.fam, new Map());
+    byFam.get(n.fam).set(id, n.m);
+  }
+  const rank = (fam) => {
+    const ms = [...byFam.get(fam).values()];
+    return [ms.some((m) => !m.ii_est) ? 0 : 1, dates.get(fam) || ""];
+  };
+  const fams = [...byFam.keys()].sort((a, b) => {
+    const [ra, da] = rank(a), [rb, db] = rank(b);
+    return ra - rb || (da < db ? 1 : da > db ? -1 : 0);
+  });
+  let pages = 0, filled = 0;
+  for (const fam of fams.slice(0, MAX_PAGES)) {
+    let flight;
+    try {
+      flight = await fetchFlight(`${SRC}/${fam}`);
+    } catch (e) {
+      continue;   // not marked checked: retried next run
+    }
+    pages++;
+    const want = byFam.get(fam), found = new Map();
+    scanObjects(flight, 1000, 300000, ['"id":"', '"parameters":'], (d) => {
+      if (!want.has(d.id)) return;
+      const prev = found.get(d.id);
+      if (!prev || Object.keys(d).length > Object.keys(prev).length) found.set(d.id, d);
+    });
+    for (const [id, m] of want) {
+      m.page_checked = today;
+      const raw = found.get(id);
+      if (!raw) continue;
+      const t = trim(raw);
+      let got = false;
+      if (t.params != null && (m.params == null || m.params_src === "name")) {
+        m.params = t.params;
+        m.active = t.active ?? m.active;   // keep an "A4B" from the name if the page has none
+        delete m.params_src;
+        got = true;
+      }
+      for (const k of ["cost", "license", "openness"])
+        if (m[k] == null && t[k] != null) { m[k] = t[k]; got = true; }
+      if (got) filled++;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  console.log(`model pages: ${pages}/${fams.length} fetched, ${filled} models filled (params/cost)`);
+}
+
 async function main() {
   const flight = await fetchFlight(SRC);
   const headlineRaw = parseModelsRaw(flight);
@@ -490,6 +565,9 @@ async function main() {
     /* first run */
   }
   const prevByName = new Map(prev.filter((m) => !m.ii_src).map((m) => [m.name, m]));
+  // Rows whose index we estimate are matched by their generated slug instead
+  // (names repeat across variants), so they keep their static fields too.
+  const prevBySlugAA = new Map(prev.filter((m) => m.ii_src !== "epoch-eci").map((m) => [m.slug, m]));
   const idToSlug = new Map(headlineRaw.map((m) => [m.id, m.slug]));
   let board = new Map();
   try {
@@ -498,6 +576,7 @@ async function main() {
     console.log(`leaderboard fetch failed: ${e.message || e}`);
   }
   const est = estimateUnscored(board);
+  const need = new Map();   // AA id -> { m, fam } for rows still missing params or cost
   let longTail = 0, nEst = 0;
   for (const [id, l] of board) {
     const hs = idToSlug.get(id);
@@ -507,8 +586,9 @@ async function main() {
       for (const k of Object.keys(m)) if (m[k] == null && t[k] != null) m[k] = t[k];
       continue;
     }
-    const old = prevByName.get(l.shortName) || prevByName.get(l.name);
-    const slug = old ? old.slug : slugify(`${l.release.slug} ${l.suffix || ""}`);
+    const gen = slugify(`${l.release.slug} ${l.suffix || ""}`);
+    const old = prevByName.get(l.shortName) || prevByName.get(l.name) || prevBySlugAA.get(gen);
+    const slug = old ? old.slug : gen;
     if (bySlug.has(slug)) continue;
     const m = trimLeaderboard(l, slug);
     if (old) for (const k of STATIC_FIELDS) if (m[k] == null && old[k] != null) m[k] = old[k];
@@ -521,12 +601,15 @@ async function main() {
       nEst++;
     }
     bySlug.set(slug, m);
+    if (m.ii != null && (m.params == null || m.params_src === "name" || m.cost == null)) need.set(id, { m, fam: l.release.slug });
     longTail++;
   }
   console.log(`leaderboard: ${board.size} rows, ${longTail} long-tail models added (${nEst} with estimated intelligence)`);
 
-  // Fill release dates and (nominal, from the name) sizes AA rows lack.
   const dates = parseReleaseDates(flight);
+  await enrichFromModelPages(need, dates);
+
+  // Fill release dates and (nominal, from the name) sizes AA rows lack.
   const relOf = new Map([...board.values()].map((l) => [l.shortName || l.name, l.release.slug]));
   for (const m of bySlug.values()) {
     if (!m.release) m.release = dates.get(relOf.get(m.name)) || null;

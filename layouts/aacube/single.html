@@ -50,12 +50,15 @@
     border:1px solid var(--line);border-radius:999px;padding:2px 9px}
   .chip.off{opacity:.35}
   .chip .sw{width:10px;height:10px;border-radius:50%;flex:none;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
-  #pgrid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:6px}
+  #pgrid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:1fr 1fr;gap:6px}
+  #pgrid .pane{grid-column:span 2}            /* 3 panels on the top row, 2 wider ones below */
+  #pgrid .pane:nth-child(n+4){grid-column:span 3}
   .pane{position:relative;min-width:0;min-height:0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
   .pane.empty::after{content:attr(data-msg);position:absolute;inset:0;display:flex;align-items:center;
     justify-content:center;color:var(--muted);font-size:13px}
   @media (max-width:760px){
     #pgrid{grid-template-columns:1fr;grid-template-rows:none;grid-auto-rows:minmax(300px,auto);overflow:auto}
+    #pgrid .pane,#pgrid .pane:nth-child(n+4){grid-column:auto}
   }
   #plot3d{display:none;touch-action:none}
   #plot3d canvas{display:block}
@@ -80,12 +83,12 @@
   <a class="back" href="{{ "/misc/" | relLangURL }}">&larr; Misc</a>
   <h1>Intelligence&nbsp;vs&nbsp;Cost,&nbsp;Speed&nbsp;&amp;&nbsp;Price</h1>
   <span class="status" id="status">loading…</span>
-  <span class="sub">Artificial&nbsp;Analysis Intelligence&nbsp;Index against any one or two of: <b>cost</b> (USD to run the whole Intelligence&nbsp;Index eval), <b>output&nbsp;speed</b>, <b>price</b> (blended&nbsp;$/1M&nbsp;tokens), latency, size, <b>context&nbsp;window</b>, <b>long&#8209;context&nbsp;reasoning</b> (AA&#8209;LCR, the successor to needle&#8209;in&#8209;a&#8209;haystack) or <b>Agentic&nbsp;Index</b> (AA's composite score over tool&#8209;use and multi&#8209;step agentic tasks, e.g.&nbsp;τ&#8209;bench and Terminal&#8209;Bench). By default four panels show Intelligence against cost, params, speed and context; the <b>Explorer</b> view picks any combination. One axis &rarr; 2-D scatter; two axes &rarr; a WebGL 3-D scatter you can drag to orbit (scroll to zoom). The vertical (up) axis is Intelligence by default but can be set to any metric &mdash; e.g.&nbsp;context&nbsp;window &mdash; via the <b>Vertical</b> selector. Source: <a href="https://artificialanalysis.ai/models" target="_blank" rel="noopener">artificialanalysis.ai</a>.</span>
+  <span class="sub">Artificial&nbsp;Analysis Intelligence&nbsp;Index against any one or two of: <b>cost</b> (USD to run the whole Intelligence&nbsp;Index eval), <b>output&nbsp;speed</b>, <b>price</b> (blended&nbsp;$/1M&nbsp;tokens), latency, size (total or <b>active</b> parameters), <b>context&nbsp;window</b>, <b>long&#8209;context&nbsp;reasoning</b> (AA&#8209;LCR, the successor to needle&#8209;in&#8209;a&#8209;haystack) or <b>Agentic&nbsp;Index</b> (AA's composite score over tool&#8209;use and multi&#8209;step agentic tasks, e.g.&nbsp;τ&#8209;bench and Terminal&#8209;Bench). By default five panels show Intelligence against cost, total params, active params, speed and context; the <b>Explorer</b> view picks any combination. One axis &rarr; 2-D scatter; two axes &rarr; a WebGL 3-D scatter you can drag to orbit (scroll to zoom). The vertical (up) axis is Intelligence by default but can be set to any metric &mdash; e.g.&nbsp;context&nbsp;window &mdash; via the <b>Vertical</b> selector. Source: <a href="https://artificialanalysis.ai/models" target="_blank" rel="noopener">artificialanalysis.ai</a>.</span>
 </header>
 <div class="controls">
   <div class="group">
     <span class="tag">View</span>
-    <select id="view" title="Panels: intelligence against four metrics. Explorer: choose the axes yourself">
+    <select id="view" title="Panels: intelligence against five metrics. Explorer: choose the axes yourself">
       <option value="panels" selected>Panels</option>
       <option value="explore">Explorer</option>
     </select>
@@ -97,6 +100,7 @@
     <label class="axis"><input type="checkbox" class="ax" value="price"/><span>Price&nbsp;($/1M&nbsp;tok)</span></label>
     <label class="axis"><input type="checkbox" class="ax" value="ttft"/><span>Latency&nbsp;(TTFT)</span></label>
     <label class="axis"><input type="checkbox" class="ax" value="params"/><span>Params&nbsp;(B)</span></label>
+    <label class="axis"><input type="checkbox" class="ax" value="act"/><span>Active&nbsp;params&nbsp;(B)</span></label>
     <label class="axis"><input type="checkbox" class="ax" value="context"/><span>Context&nbsp;(tokens)</span></label>
     <label class="axis"><input type="checkbox" class="ax" value="lcr"/><span>AA&#8209;LCR&nbsp;(%)</span></label>
     <label class="axis"><input type="checkbox" class="ax" value="agentic"/><span>Agentic&nbsp;Index</span></label>
@@ -109,6 +113,7 @@
       <option value="agentic">Agentic Index</option>
       <option value="context">Context</option>
       <option value="params">Params</option>
+      <option value="act">Active params</option>
       <option value="speed">Speed</option>
       <option value="price">Price</option>
       <option value="cost">Cost</option>
@@ -163,11 +168,27 @@ const AX = {
            ticks:[[0.5,'0.5'],[1,'1'],[2,'2'],[5,'5'],[10,'10'],[30,'30'],[100,'100']]},
   params: {label:'Total parameters', short:'Params', unit:'B',                  goodLow:false, log:true,
            ticks:[[0.1,'0.1B'],[0.3,'0.3B'],[1,'1B'],[3,'3B'],[10,'10B'],[30,'30B'],[100,'100B'],[300,'300B'],[1000,'1T']]},
+  // Active parameters per token (see prepActive). Fewer is better: the frontier is
+  // the smartest model at each active size.
+  act   : {label:'Active parameters per token', short:'Active params', unit:'B', goodLow:true,  log:true,
+           ticks:[[0.1,'0.1B'],[0.3,'0.3B'],[1,'1B'],[3,'3B'],[10,'10B'],[30,'30B'],[100,'100B'],[300,'300B'],[1000,'1T']]},
   context:{label:'Context window', short:'Context', unit:'tokens',              goodLow:false, log:true,
            ticks:[[4096,'4k'],[8192,'8k'],[32768,'32k'],[65536,'64k'],[131072,'128k'],[262144,'256k'],[1000000,'1M'],[2000000,'2M'],[10000000,'10M']]},
   lcr   : {label:'Long-context reasoning (AA-LCR)', short:'AA-LCR', unit:'%',    goodLow:false, log:false, ticks:null},
   agentic:{label:'Agentic Index', short:'Agentic', unit:'',          goodLow:false, log:false, ticks:null},
 };
+
+// Active parameters: AA gives an active count for its MoE models and none for dense
+// ones, so a model with a total but no active count is taken as dense (active =
+// total), except MoE models whose active count is undisclosed (left off the axis).
+const MOE_UNDISCLOSED=/^(Quasar 438B|JT-35B-Flash)/i;
+function prepActive(d){
+  d.act=null; d.act_src=null;
+  if(d.active!=null){ d.act=d.active; d.act_src=d.params_src==='name'?'name':'aa'; return; }
+  if(d.params==null) return;
+  if(MOE_UNDISCLOSED.test(d.name||'')){ d.act_src='undisclosed'; return; }
+  d.act=d.params; d.act_src='dense';
+}
 
 const BRAND = {
   "OpenAI":"#10a37f","Google":"#4285f4","Meta":"#0866ff","Alibaba":"#ff6a00","DeepSeek":"#4d6bfe",
@@ -228,7 +249,7 @@ function fmtVal(k,v){
   if(k==='price') return fmtUSD(v)+'/M';
   if(k==='speed') return v.toFixed(0)+' tok/s';
   if(k==='ttft')  return v.toFixed(2)+' s';
-  if(k==='params')return fmtP(v);
+  if(k==='params'||k==='act')return fmtP(v);
   if(k==='context')return fmtCtx(v);
   if(k==='lcr')   return v.toFixed(0)+'%';
   if(k==='ii')    return v.toFixed(1);
@@ -254,6 +275,9 @@ function hoverHTML(d){
   if(d.speed!=null) L.push(`Output speed: <b>${(+d.speed).toFixed(0)} tok/s</b>`);
   if(d.ttft!=null)  L.push(`Latency (TTFT): <b>${d.ttft}s</b>`);
   if(d.params!=null)L.push(`Total params: <b>${fmtP(d.params)}</b>`+(d.params_src==='name'?' <i>(from name)</i>':''));
+  if(d.act_src==='dense') L.push(`Active params: <b>${fmtP(d.act)}</b> <i>(dense assumed: no active count listed)</i>`);
+  else if(d.act!=null)   L.push(`Active params: <b>${fmtP(d.act)}</b>`+(d.act_src==='name'?' <i>(from name)</i>':''));
+  else if(d.act_src==='undisclosed') L.push(`Active params: <i>not disclosed</i>`);
   if(d.context!=null)L.push(`Context window: <b>${fmtCtx(d.context)}</b>`);
   if(d.lcr!=null)   L.push(`AA-LCR (long-context reasoning): <b>${(+d.lcr).toFixed(0)}%</b>`);
   if(d.release)     L.push(`<span style="color:var(--muted)">Released ${d.release}</span>`);
@@ -348,7 +372,7 @@ function build2d(xk,vk){
 
 /* ============================ panels (default view) ============================ */
 // Small multiples: intelligence on the vertical axis against each of these.
-const PANELS=['cost','params','speed','context'];
+const PANELS=['cost','params','act','speed','context'];
 function buildPanels(){
   const grid=$('pgrid');
   if(!grid.childElementCount) grid.innerHTML=PANELS.map(k=>`<div class="pane" id="pane-${k}"></div>`).join('');
@@ -737,7 +761,7 @@ $('reset').addEventListener('click',e=>{e.preventDefault(); $('search').value=''
 window.addEventListener('resize',()=>{ if(mode==='2d')Plotly.Plots.resize(p2); else resize3(); });
 
 function setStatus(kind,text){ const s=$('status'); s.className='status '+kind; s.textContent=text; }
-function render(){ assignColors(); build(); }
+function render(){ DATA.forEach(prepActive); assignColors(); build(); }
 mqDark.addEventListener('change',e=>{ T=e.matches?THEME.dark:THEME.light; render(); });
 
 setStatus('snap','snapshot');
