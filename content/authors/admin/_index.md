@@ -29,6 +29,9 @@ bio: |
 profiles:
   - icon: academicons/google-scholar
     url: https://scholar.google.com/citations?user=t3i5WEMAAAAJ&hl=en
+  - icon: brands/x
+    label: X / Twitter
+    url: https://x.com/japhba
   - icon: academicons/cv
     url: uploads/cv/cv_jan_bauer.pdf
 
