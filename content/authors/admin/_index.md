@@ -32,6 +32,11 @@ profiles:
   - icon: brands/x
     label: X / Twitter
     url: https://x.com/japhba
+  # Email: kept in two halves; the page joins them in the browser so scrapers don't see the address
+  - icon: email
+    label: Email
+    email_user: jaba42718
+    email_domain: gmail.com
   - icon: academicons/cv
     url: uploads/cv/cv_jan_bauer.pdf
 

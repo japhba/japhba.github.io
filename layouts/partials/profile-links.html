@@ -1,11 +1,30 @@
+{{ $hasEmail := false }}
 {{ range . }}
   {{ $icon := .icon | default "link" }}
   {{ $label := .label | default (title (humanize (replaceRE "^.*/" "" $icon))) }}
-  {{ $rawURL := .url }}
-  {{ $url := $rawURL }}
-  {{ if not (or (hasPrefix $rawURL "http://") (hasPrefix $rawURL "https://")) }}
-    {{ $url = $rawURL | relURL }}
+  {{ if .email_user }}
+    {{ $hasEmail = true }}
+    {{/* No address in the HTML: the script below joins user + domain into a mailto link. */}}
+    <a class="chip" href="#" data-mail-user="{{ .email_user }}" data-mail-domain="{{ .email_domain }}">{{ $label }}</a>
+  {{ else }}
+    {{ $rawURL := .url }}
+    {{ $url := $rawURL }}
+    {{ if not (or (hasPrefix $rawURL "http://") (hasPrefix $rawURL "https://")) }}
+      {{ $url = $rawURL | relURL }}
+    {{ end }}
+    {{ if eq $label "Cv" }}{{ $label = "CV" }}{{ end }}
+    <a class="chip" href="{{ $url }}">{{ $label }}</a>
   {{ end }}
-  {{ if eq $label "Cv" }}{{ $label = "CV" }}{{ end }}
-  <a class="chip" href="{{ $url }}">{{ $label }}</a>
+{{ end }}
+{{ if $hasEmail }}
+<script>
+  document.querySelectorAll("a[data-mail-user]").forEach(function (a) {
+    var m = a.getAttribute("data-mail-user") + String.fromCharCode(64) + a.getAttribute("data-mail-domain");
+    a.removeAttribute("data-mail-user");
+    a.href = "mailto:" + m;
+    a.title = m;
+    // Show the address once clicked, for people without a mail app set up.
+    a.addEventListener("click", function () { a.textContent = m; });
+  });
+</script>
 {{ end }}
